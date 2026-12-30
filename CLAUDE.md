@@ -17,10 +17,10 @@ Every Prisma CLI command needs `--config prisma7.config.ts`:
 
 ## Layout
 - `src/<domain>/`: `*.controller.ts` → `*.service.ts` → `*.repository.ts` (only repositories touch Prisma), `dto/`, `*.constants.ts`.
-- Domains: `auth/` (JWT strategy, roles/admin-only guards), `catalog/` (fixed levels + categories), `curriculum/modules`, `curriculum/units`, `curriculum/lessons`, `curriculum/lesson-files`, `curriculum/questions`, `curriculum/quizzes` (`curriculum/shared/codes.ts` builds codes).
+- Domains: `auth/` (JWT strategy, roles/admin-only guards), `catalog/` (fixed levels + categories), `curriculum/modules`, `curriculum/units`, `curriculum/lessons`, `curriculum/lesson-files`, `curriculum/questions`, `curriculum/quizzes` (`curriculum/shared/codes.ts` builds codes), `billing/plans` (`billing/pricing.ts`: price rule and price-change log).
 - `src/prisma/code-sequence.ts`: `nextCodeNumber(tx, scope)` gives never-reused code numbers; call it inside the insert's transaction.
 - `src/app.setup.ts`: global ValidationPipe (whitelist + transform), cookies, CORS; shared by main.ts and e2e tests.
-- Models: User, Role, Level, Category, Module (ModuleStatus enum), Unit, Lesson, LessonFile (LessonFileGroup enum), Question (QuestionType enum), QuestionMedia, Quiz (QuizType enum), QuizQuestion, CodeSequence.
+- Models: User, Role, Level, Category, Module (ModuleStatus enum), Unit, Lesson, LessonFile (LessonFileGroup enum), Question (QuestionType enum), QuestionMedia, Quiz (QuizType enum), QuizQuestion, Plan (PlanAudience, PlanType enums), PriceChange, CodeSequence.
 - Lesson files: presigned upload straight to storage; see "Frontend contract" below.
 - Soft delete (PRD FR-CUR-012): modules, units, lessons, questions and quizzes have `deletedAt` (deleting a parent also marks its children); every read adds `NOT_DELETED` (`curriculum/shared/soft-delete.ts`) and deletes only set it. Module titles are unique among live rows only (partial indexes, `partialIndexes` preview feature).
 
@@ -140,3 +140,29 @@ Response: `{ id, code, type, moduleId, module { id, code, titles, status }, unit
 - `totalPoints` is always the sum of the question points (D21); show it live, never as an input. Pass = score ≥ `passPercent`% of it.
 - `maxAttempts` is the attempts before the 24-hour lock (D24); `null` = unlimited. Attempts themselves are not stored yet.
 - Deleting a question or unit drops its questions from quizzes and totals. Moving a unit (Draft only) takes its unit quizzes along and removes its questions from the old module's Chapter End Test (D28).
+
+## Frontend contract: plans and module selling
+Plans & Payment spec (Phase 1). Admin-only. **Prices are US dollars as typed** (`13` or `12.5`, at most 2 decimals, $0.01–$1,000), stored exactly as `DECIMAL(10,2)` and sent as JSON numbers. Convert to cents only when calling Stripe. USD only: MMK waits for D10.
+
+### Plans (`src/billing/plans`)
+Two tabs = `audience` `LEARNER` / `TEACHER`. `type` `FREE` = free trial, no price; `PAID` needs `priceUsd`.
+
+| Route | Body / query | Notes |
+|---|---|---|
+| `GET /admin/plans` | `?audience&type&active` (`active=true\|false`) | Plain array, not paginated, by audience then `sequence`. Pass `audience` for one tab |
+| `GET /admin/plans/:id` | | |
+| `POST /admin/plans` | `{ audience, type, nameEn, nameMy, descriptionEn?, descriptionMy?, durationDays, priceUsd? }` | Starts **Inactive**, last in its tab. 400: Free with a price, Paid without; `durationDays` 1–3650; names ≤ 100, descriptions ≤ 500 (plain text). **409** if the tab already has a plan with that `nameEn` or `nameMy` (exact match after trimming; the other tab may reuse it) |
+| `PATCH /admin/plans/:id` | any create field | A new `audience` moves the plan to the end of the other tab. `type` FREE drops the price; PAID needs one (sent, or already on the plan). A taken name, or an active plan made Free where the tab already has an active Free plan, returns 409. A new price is logged (old, new, admin, time) and applies to new orders only |
+| `PATCH /admin/plans/:id/status` | `{ active }` | The list toggle. **409** when the tab already has an active Free plan (R1): set that one Inactive first |
+| `PATCH /admin/plans/reorder` | `{ audience, planIds }`, every plan of that tab exactly once | Drag-and-drop; 200 with the tab in the new order, 400 on a mismatch |
+| `DELETE /admin/plans/:id` | | 204. Once orders exist, a used plan will return 409 ("set it Inactive instead", R6) |
+
+Plan = `{ id, audience, type, nameEn, nameMy, descriptionEn, descriptionMy, durationDays, priceUsd (null for Free), sequence, active, createdAt, updatedAt }`.
+
+### Module selling (`src/curriculum/modules`)
+- `PATCH /admin/modules/:id/selling` `{ forSale, priceUsd? }`: "Sell this module to teachers".
+  - **409** unless the module is `PUBLISHED` (R7); disable the switch with a hint otherwise.
+  - 400 when turning it on with no price (sent now or stored before).
+  - Turning it off keeps the price, and teachers who bought it keep access (R8). Price changes are logged.
+- Every module response has `forSale` and `priceUsd` (null until a price is set). `GET /admin/modules?forSale=true|false` filters the list.
+

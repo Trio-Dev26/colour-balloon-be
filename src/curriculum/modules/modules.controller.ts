@@ -31,12 +31,15 @@ import {
   ApiTags,
 } from '@nestjs/swagger';
 import { AdminOnly } from '../../auth/decorators/admin-only.decorator';
+import { CurrentUser } from '../../auth/decorators/current-user.decorator';
+import type { JwtPayload } from '../../auth/strategies/jwt.strategy';
 import { CreateModuleDto } from './dto/create-module.dto';
 import { ListModulesQueryDto } from './dto/list-modules-query.dto';
 import {
   ModuleListResponseDto,
   ModuleResponseDto,
 } from './dto/module-response.dto';
+import { UpdateModuleSellingDto } from './dto/update-module-selling.dto';
 import { UpdateModuleStatusDto } from './dto/update-module-status.dto';
 import { UpdateModuleDto } from './dto/update-module.dto';
 import { MODULE_THUMBNAIL } from './module.constants';
@@ -108,6 +111,25 @@ export class ModulesController {
     @Body() dto: UpdateModuleStatusDto,
   ) {
     return this.modulesService.updateStatus(id, dto.status);
+  }
+
+  @Patch(':id/selling')
+  @ApiOperation({
+    summary:
+      'Put a module on sale to teachers, or take it off sale (price changes are logged)',
+  })
+  @ApiOkResponse({ type: ModuleResponseDto })
+  @ApiBadRequestResponse({ description: 'On sale without a USD price' })
+  @ApiNotFoundResponse({ description: 'Module does not exist' })
+  @ApiConflictResponse({
+    description: 'Only a published module can go on sale',
+  })
+  updateSelling(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: UpdateModuleSellingDto,
+    @CurrentUser() admin: JwtPayload,
+  ) {
+    return this.modulesService.updateSelling(id, dto, admin.sub);
   }
 
   @Put(':id/thumbnail')

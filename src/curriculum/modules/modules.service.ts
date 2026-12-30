@@ -14,6 +14,7 @@ import {
 import { StorageService } from '../../storage/storage.service';
 import { CreateModuleDto } from './dto/create-module.dto';
 import { ListModulesQueryDto } from './dto/list-modules-query.dto';
+import { UpdateModuleSellingDto } from './dto/update-module-selling.dto';
 import { UpdateModuleDto } from './dto/update-module.dto';
 import {
   MODULE_ERRORS,
@@ -101,6 +102,37 @@ export class ModulesService {
     }
 
     return this.present(await this.modulesRepository.update(id, { status }));
+  }
+
+  /**
+   * "Sell this module to teachers" (Plans & Payment R7, R8). Only Published modules
+   * go on sale, and only with a price. Turning selling off keeps the price and
+   * never removes access from teachers who already bought the module.
+   */
+  async updateSelling(
+    id: string,
+    { forSale, priceUsd }: UpdateModuleSellingDto,
+    adminId: string,
+  ) {
+    const current = await this.getOrThrow(id);
+    if (forSale && current.status !== ModuleStatus.PUBLISHED) {
+      throw new ConflictException(MODULE_ERRORS.SELL_NEEDS_PUBLISHED);
+    }
+    const price = priceUsd ?? current.priceUsd;
+    if (forSale && price === null) {
+      throw new BadRequestException(MODULE_ERRORS.SELL_NEEDS_PRICE);
+    }
+    try {
+      const updated = await this.modulesRepository.updateSelling(
+        id,
+        { forSale, priceUsd: price },
+        current.priceUsd,
+        adminId,
+      );
+      return this.present(updated);
+    } catch (error) {
+      throw this.translateWriteError(error, id);
+    }
   }
 
   /**
