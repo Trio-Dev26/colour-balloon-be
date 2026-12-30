@@ -33,6 +33,17 @@ export class ModuleResponseDto {
   })
   thumbnailUrl: string | null;
 
+  @ApiProperty({ description: 'On sale to teachers for lifetime access' })
+  forSale: boolean;
+
+  @ApiProperty({
+    type: Number,
+    nullable: true,
+    example: 12,
+    description: 'USD dollars; kept when selling is turned off',
+  })
+  priceUsd: number | null;
+
   @ApiProperty()
   titleEn: string;
 

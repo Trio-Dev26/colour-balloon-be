@@ -51,6 +51,22 @@ enum QuizType {
   @@map("quiz_type")
 }
 
+/// Who a subscription plan is sold to (Plans & Payment spec): parents of learners, or teachers.
+enum PlanAudience {
+  LEARNER
+  TEACHER
+
+  @@map("plan_audience")
+}
+
+/// FREE is the free trial (no price, used once per account); PAID has a USD price.
+enum PlanType {
+  FREE
+  PAID
+
+  @@map("plan_type")
+}
+
 model User {
   id       String @id @default(uuid(7)) @db.Uuid()
   userId   String @unique @default(dbgenerated("next_user_id()")) @map("user_id")
@@ -61,6 +77,8 @@ model User {
 
   role   Role   @relation(fields: [roleId], references: [id])
   roleId String @map("role_id") @db.Uuid()
+
+  priceChanges PriceChange[]
 
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
@@ -104,29 +122,34 @@ model Category {
 }
 
 model Module {
-  id                String       @id @default(uuid(7)) @db.Uuid()
-  code              String       @unique @db.VarChar
-  titleEn           String       @map("title_en") @db.VarChar
-  titleMy           String       @map("title_my") @db.VarChar
-  descriptionEn     Json         @map("description_en") @db.JsonB
-  descriptionMy     Json         @map("description_my") @db.JsonB
-  learningGoalEn    String       @map("learning_goal_en") @db.VarChar
-  learningGoalMy    String       @map("learning_goal_my") @db.VarChar
-  learningOutcomeEn Json         @map("learning_outcome_en") @db.JsonB
-  learningOutcomeMy Json         @map("learning_outcome_my") @db.JsonB
-  status            ModuleStatus @default(DRAFT)
+  id                String        @id @default(uuid(7)) @db.Uuid()
+  code              String        @unique @db.VarChar
+  titleEn           String        @map("title_en") @db.VarChar
+  titleMy           String        @map("title_my") @db.VarChar
+  descriptionEn     Json          @map("description_en") @db.JsonB
+  descriptionMy     Json          @map("description_my") @db.JsonB
+  learningGoalEn    String        @map("learning_goal_en") @db.VarChar
+  learningGoalMy    String        @map("learning_goal_my") @db.VarChar
+  learningOutcomeEn Json          @map("learning_outcome_en") @db.JsonB
+  learningOutcomeMy Json          @map("learning_outcome_my") @db.JsonB
+  status            ModuleStatus  @default(DRAFT)
   /// Object-storage key of the thumbnail image; served through signed URLs only.
-  thumbnailKey      String?      @map("thumbnail_key") @db.VarChar
-  level             Level        @relation(fields: [levelId], references: [id])
-  levelId           String       @map("level_id") @db.Uuid()
-  category          Category     @relation(fields: [categoryId], references: [id])
-  categoryId        String       @map("category_id") @db.Uuid()
+  thumbnailKey      String?       @map("thumbnail_key") @db.VarChar
+  level             Level         @relation(fields: [levelId], references: [id])
+  levelId           String        @map("level_id") @db.Uuid()
+  category          Category      @relation(fields: [categoryId], references: [id])
+  categoryId        String        @map("category_id") @db.Uuid()
+  /// Sold to teachers for lifetime access (Plans & Payment R7, R12). Only Published modules go on sale.
+  forSale           Boolean       @default(false) @map("for_sale")
+  /// USD price in dollars (13.00); required while forSale. Kept when selling is turned off.
+  priceUsd          Decimal?      @map("price_usd") @db.Decimal(10, 2)
   units             Unit[]
   quizzes           Quiz[]
-  createdAt         DateTime     @default(now()) @map("created_at")
-  updatedAt         DateTime     @updatedAt @map("updated_at")
+  priceChanges      PriceChange[]
+  createdAt         DateTime      @default(now()) @map("created_at")
+  updatedAt         DateTime      @updatedAt @map("updated_at")
   /// Set when an admin deletes the module (PRD FR-CUR-012: hidden, not erased).
-  deletedAt         DateTime?    @map("deleted_at")
+  deletedAt         DateTime?     @map("deleted_at")
 
   // Titles stay unique among live modules only, so a deleted module frees its title.
   @@unique([titleEn], map: "modules_title_en_key", where: raw("deleted_at IS NULL"))
@@ -306,4 +329,56 @@ model QuizQuestion {
   @@id([quizId, questionId])
   @@index([questionId])
   @@map("quiz_questions")
+}
+
+/// A subscription plan, managed in the admin panel (Plans & Payment spec, Phase 1). Every purchase is a
+/// one-time payment for `durationDays`; there is no auto-renewal.
+model Plan {
+  id            String        @id @default(uuid(7)) @db.Uuid()
+  audience      PlanAudience
+  /// Fixed at creation, like audience.
+  type          PlanType
+  nameEn        String        @map("name_en") @db.VarChar
+  nameMy        String        @map("name_my") @db.VarChar
+  descriptionEn String?       @map("description_en") @db.VarChar
+  descriptionMy String?       @map("description_my") @db.VarChar
+  durationDays  Int           @map("duration_days")
+  /// USD price in dollars (13.00); null for FREE plans. MMK is not in Phase 1 (D10 reopened).
+  priceUsd      Decimal?      @map("price_usd") @db.Decimal(10, 2)
+  /// Position in its audience's list, set by drag-and-drop in the admin list.
+  sequence      Int
+  /// Inactive plans are hidden from customers. New plans start inactive.
+  active        Boolean       @default(false)
+  priceChanges  PriceChange[]
+  createdAt     DateTime      @default(now()) @map("created_at")
+  updatedAt     DateTime      @updatedAt @map("updated_at")
+
+  // R1: one active Free plan per audience.
+  @@unique([audience], map: "plans_one_active_free_per_audience", where: raw("type = 'FREE' AND active"))
+  // Names are unique within a tab (audience); Learner and Teacher may share one.
+  @@unique([audience, nameEn], map: "plans_audience_name_en_key")
+  @@unique([audience, nameMy], map: "plans_audience_name_my_key")
+  @@index([audience, sequence])
+  @@map("plans")
+}
+
+/// Every plan or module price change: old and new price, who, when (Plans & Payment acceptance criteria).
+model PriceChange {
+  id          String   @id @default(uuid(7)) @db.Uuid()
+  /// Exactly one of plan and module is set.
+  plan        Plan?    @relation(fields: [planId], references: [id], onDelete: Cascade)
+  planId      String?  @map("plan_id") @db.Uuid()
+  module      Module?  @relation(fields: [moduleId], references: [id], onDelete: Restrict)
+  moduleId    String?  @map("module_id") @db.Uuid()
+  currency    String   @default("USD") @db.VarChar(3)
+  /// Null when a price is set for the first time.
+  oldPrice    Decimal? @map("old_price") @db.Decimal(10, 2)
+  newPrice    Decimal  @map("new_price") @db.Decimal(10, 2)
+  changedBy   User     @relation(fields: [changedById], references: [id])
+  changedById String   @map("changed_by_id") @db.Uuid()
+  changedAt   DateTime @default(now()) @map("changed_at")
+
+  @@index([planId])
+  @@index([moduleId])
+  @@map("price_changes")
 }

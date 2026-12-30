@@ -19,6 +19,9 @@ export const MODULE_ERRORS = {
   // Delete rules (Decision Log D18)
   CANNOT_DELETE_PUBLISHED:
     'This module has been published and cannot be deleted. Unpublish it instead.',
+  // Selling rules (Plans & Payment R7)
+  SELL_NEEDS_PUBLISHED: 'Only a published module can be put on sale',
+  SELL_NEEDS_PRICE: 'Set a USD price (priceUsd) to put the module on sale',
 } as const;
 
 // Constraint names follow Prisma's "<table>_<column>_key" / "_fkey" convention.

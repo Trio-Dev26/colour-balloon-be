@@ -3,6 +3,7 @@ import type { Prisma } from '../../../generated/prisma/client';
 import type { ModuleStatus } from '../../../generated/prisma/enums';
 import { TAXONOMY_SELECT } from '../../catalog/taxonomy.select';
 import { nextCodeNumber } from '../../prisma/code-sequence';
+import { recordPriceChange, toDollars } from '../../billing/pricing';
 import { PrismaService } from '../../prisma/prisma.service';
 import { CODE_PREFIX, formatCode } from '../shared/codes';
 import { NOT_DELETED } from '../shared/soft-delete';
@@ -13,6 +14,7 @@ export interface ModuleFilter {
   status?: ModuleStatus;
   levelId?: string;
   categoryId?: string;
+  forSale?: boolean;
 }
 
 const MODULE_INCLUDE = {
@@ -27,8 +29,9 @@ const MODULE_INCLUDE = {
 type ModuleRow = Prisma.ModuleGetPayload<{ include: typeof MODULE_INCLUDE }>;
 
 /** Exposes plain unit and lesson counts (the D18 delete popup) instead of the per-unit rows. */
-const toModule = ({ units, ...module }: ModuleRow) => ({
+const toModule = ({ units, priceUsd, ...module }: ModuleRow) => ({
   ...module,
+  priceUsd: toDollars(priceUsd),
   unitCount: units.length,
   lessonCount: units.reduce((sum, unit) => sum + unit._count.lessons, 0),
 });
@@ -83,6 +86,30 @@ export class ModulesRepository {
     return toModule(row);
   }
 
+  /** Sets selling and logs a price change in the same transaction. Throws P2025 when missing. */
+  updateSelling(
+    id: string,
+    data: { forSale: boolean; priceUsd: number | null },
+    oldPriceUsd: number | null,
+    adminId: string,
+  ) {
+    return this.prisma.$transaction(async (tx) => {
+      const row = await tx.module.update({
+        where: { id, ...NOT_DELETED },
+        data,
+        include: MODULE_INCLUDE,
+      });
+      await recordPriceChange(
+        tx,
+        { moduleId: id },
+        oldPriceUsd,
+        data.priceUsd,
+        adminId,
+      );
+      return toModule(row);
+    });
+  }
+
   /** Live units that have at least one live lesson (D17 publish rule). */
   countUnitsWithLessons(moduleId: string) {
     return this.prisma.unit.count({
@@ -126,12 +153,14 @@ export class ModulesRepository {
     status,
     levelId,
     categoryId,
+    forSale,
   }: ModuleFilter): Prisma.ModuleWhereInput {
     return {
       ...NOT_DELETED,
       status,
       levelId,
       categoryId,
+      forSale,
       ...(search && {
         OR: [
           { code: { contains: search, mode: 'insensitive' } },
